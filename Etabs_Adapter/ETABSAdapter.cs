@@ -262,7 +262,7 @@ namespace BH.Adapter.ETABS
 
         private static bool IsNetCoreRuntime()
         {
-            return Environment.Version.Major > 4;
+            return !RuntimeInformation.FrameworkDescription.StartsWith(".NET Framework");
         }
 
         /***************************************************/
