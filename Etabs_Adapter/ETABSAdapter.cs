@@ -148,7 +148,7 @@ namespace BH.Adapter.ETABS
 
                 if (processes > 1)
                 {
-                    Engine.Base.Compute.RecordWarning("More than one ETABS instance is open. BHoM has attached to the instance that is active for the API, which by default is the one that was opened first. " +
+                    Engine.Base.Compute.RecordWarning("More than one ETABS instance is open. BHoM has attached to the instance that is active for the API, which by default is the one that was opened first.\n" +
                         "The active instance can be changed in ETABS through Tools > Active Instance for API, but you should only work with one ETABS instance at a time with BHoM.");
                 }
 
