@@ -160,7 +160,7 @@ namespace BH.Adapter.ETABS
 
                         if (m_app == null)
                         {
-                            BH.Engine.Base.Compute.RecordError("ETABS is running but BHoM could not attach to it. Make sure that the ETABS API is registered by running RegisterETABS.exe, found in the ETABS installation folder, as administrator.");
+                            BH.Engine.Base.Compute.RecordError("ETABS is running but BHoM could not attach to it.\n Make sure that the ETABS API is registered by running RegisterETABS.exe, found in the ETABS installation folder, as administrator.");
                             return;
                         }
 
