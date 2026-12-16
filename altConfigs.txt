@@ -1,3 +1,5 @@
 BHoM/ETABS_Toolkit/Debug
 BHoM/ETABS_Toolkit/Debug16
 BHoM/ETABS_Toolkit/Debug17
+BHoM/ETABS_Toolkit/Release16
+BHoM/ETABS_Toolkit/Release17
