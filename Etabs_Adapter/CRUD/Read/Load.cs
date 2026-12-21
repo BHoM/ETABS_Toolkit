@@ -101,6 +101,12 @@ namespace BH.Adapter.ETABS
                 typeCouldBeRead = true;
             }
 
+            if (type.IsAssignableFrom(typeof(ContourLoad)))
+            {
+                loads.AddRange(ReadContourLoad(loadcaseList));
+                typeCouldBeRead = true;
+            }
+
             if (type.IsAssignableFrom(typeof(AreaUniformTemperatureLoad)))
             {
                 loads.AddRange(ReadAreaTempratureLoad(loadcaseList));
@@ -383,6 +389,10 @@ namespace BH.Adapter.ETABS
             if (m_model.AreaObj.GetLoadUniform("All", ref nameCount, ref names, ref loadcase, ref CSys, ref dir, ref f, eItemType.Group) != 0)
                 return bhLoads;
 
+            //Loads on null areas are pulled as ContourLoads, see ReadContourLoad
+            HashSet<string> nullAreas = NullAreaNames(names, nameCount);
+            HashSet<string> notPulled = new HashSet<string>();
+
             for (int i = 0; i < nameCount; i++)
             {
                 Loadcase bhLoadcase = loadcases.FirstOrDefault(x => x.Name == loadcase[i]);
@@ -390,19 +400,19 @@ namespace BH.Adapter.ETABS
                 if (bhLoadcase == null)
                     continue;
 
-                BHoMGroup<IAreaElement> panelObjects = new BHoMGroup<IAreaElement>() { Elements = { bhomPanels[names[i]] } };
-
-                Vector pressure = Direction(dir[i], f[i]);
-                if (CSys[i] == "Local")
+                Panel panel;
+                if (!bhomPanels.TryGetValue(names[i], out panel))
                 {
-                    double temp = -pressure.Y;
-                    pressure.Y = pressure.Z;
-                    pressure.Z = temp;
+                    if (!nullAreas.Contains(names[i]))
+                        notPulled.Add(names[i]);
+                    continue;
                 }
+
+                BHoMGroup<IAreaElement> panelObjects = new BHoMGroup<IAreaElement>() { Elements = { panel } };
 
                 AreaUniformlyDistributedLoad bhAreaUniLoad = new AreaUniformlyDistributedLoad()
                 {
-                    Pressure = pressure,
+                    Pressure = AreaPressure(dir[i], f[i], CSys[i]),
                     Loadcase = bhLoadcase,
                     Objects = panelObjects
                 };
@@ -410,6 +420,61 @@ namespace BH.Adapter.ETABS
                 SetDirection(bhAreaUniLoad, dir[i], CSys[i]);
 
                 bhLoads.Add(bhAreaUniLoad);
+            }
+
+            if (notPulled.Count > 0)
+                Engine.Base.Compute.RecordWarning("Uniform loads on the following area objects have not been pulled, because the objects are not pulled as Panels: " + string.Join(", ", notPulled));
+
+            return bhLoads;
+        }
+
+        /***************************************************/
+
+        private List<ILoad> ReadContourLoad(List<Loadcase> loadcases)
+        {
+            List<ILoad> bhLoads = new List<ILoad>();
+
+            string[] names = null;
+            string[] loadcase = null;
+            string[] CSys = null;
+            int[] dir = null;
+            int nameCount = 0;
+            double[] f = null;
+
+            if (m_model.AreaObj.GetLoadUniform("All", ref nameCount, ref names, ref loadcase, ref CSys, ref dir, ref f, eItemType.Group) != 0)
+                return bhLoads;
+
+            //ETABS has no load over part of a slab. It is modelled as a null area ("None" property) drawn over the region and loaded.
+            HashSet<string> nullAreas = NullAreaNames(names, nameCount);
+            Dictionary<string, Polyline> contours = new Dictionary<string, Polyline>();
+
+            for (int i = 0; i < nameCount; i++)
+            {
+                if (!nullAreas.Contains(names[i]))
+                    continue;
+
+                Loadcase bhLoadcase = loadcases.FirstOrDefault(x => x.Name == loadcase[i]);
+
+                if (bhLoadcase == null)
+                    continue;
+
+                Polyline contour;
+                if (!contours.TryGetValue(names[i], out contour))
+                {
+                    contour = GetPanelPerimeter(names[i]);
+                    contours[names[i]] = contour;
+                }
+
+                ContourLoad bhContourLoad = new ContourLoad()
+                {
+                    Force = AreaPressure(dir[i], f[i], CSys[i]),
+                    Contour = contour,
+                    Loadcase = bhLoadcase
+                };
+
+                SetDirection(bhContourLoad, dir[i], CSys[i]);
+
+                bhLoads.Add(bhContourLoad);
             }
 
             return bhLoads;
@@ -433,6 +498,8 @@ namespace BH.Adapter.ETABS
             if (m_model.AreaObj.GetLoadTemperature("All", ref nameCount, ref names, ref loadcase, ref myType, ref value, ref patternName, eItemType.Group) != 0)
                 return bhLoads;
 
+            HashSet<string> notPulled = new HashSet<string>();
+
             for (int i = 0; i < nameCount; i++)
             {
                 Loadcase bhLoadcase = loadcases.FirstOrDefault(x => x.Name == loadcase[i]);
@@ -442,11 +509,21 @@ namespace BH.Adapter.ETABS
 
                 if (myType[i] == 1)
                 {
-                    BHoMGroup<IAreaElement> panelObjects = new BHoMGroup<IAreaElement>() { Elements = { bhomPanels[names[i]] } };
+                    Panel panel;
+                    if (!bhomPanels.TryGetValue(names[i], out panel))
+                    {
+                        notPulled.Add(names[i]);
+                        continue;
+                    }
+
+                    BHoMGroup<IAreaElement> panelObjects = new BHoMGroup<IAreaElement>() { Elements = { panel } };
 
                     bhLoads.Add(new AreaUniformTemperatureLoad() { Loadcase = bhLoadcase, Objects = panelObjects, TemperatureChange = value[i] });
                 }
             }
+
+            if (notPulled.Count > 0)
+                Engine.Base.Compute.RecordWarning("Temperature loads on the following area objects have not been pulled, because the objects are not pulled as Panels: " + string.Join(", ", notPulled));
 
             return bhLoads;
         }
@@ -625,6 +702,63 @@ namespace BH.Adapter.ETABS
                     break;
             }
             return vector;
+        }
+
+        /***************************************************/
+
+        private Vector AreaPressure(int dir, double val, string cSys)
+        {
+            Vector pressure = Direction(dir, val);
+            if (cSys == "Local")
+            {
+                double temp = -pressure.Y;
+                pressure.Y = pressure.Z;
+                pressure.Z = temp;
+            }
+            return pressure;
+        }
+
+        /***************************************************/
+
+        //Names of the null area objects (property "None") carrying uniform loads. These are pulled as ContourLoads rather than as Panels.
+        private HashSet<string> LoadedNullAreaNames()
+        {
+            string[] names = null;
+            string[] loadcase = null;
+            string[] cSys = null;
+            int[] dir = null;
+            int nameCount = 0;
+            double[] f = null;
+
+            if (m_model.AreaObj.GetLoadUniform("All", ref nameCount, ref names, ref loadcase, ref cSys, ref dir, ref f, eItemType.Group) != 0)
+                return new HashSet<string>();
+
+            return NullAreaNames(names, nameCount);
+        }
+
+        /***************************************************/
+
+        //Area objects in the list that have the property "None" and are not openings.
+        private HashSet<string> NullAreaNames(string[] names, int nameCount)
+        {
+            HashSet<string> nullAreas = new HashSet<string>();
+
+            if (names == null)
+                return nullAreas;
+
+            foreach (string name in names.Take(nameCount).Distinct())
+            {
+                bool isOpening = false;
+                m_model.AreaObj.GetOpening(name, ref isOpening);
+                if (isOpening)
+                    continue;
+
+                string propertyName = "";
+                if (m_model.AreaObj.GetProperty(name, ref propertyName) == 0 && propertyName == "None")
+                    nullAreas.Add(name);
+            }
+
+            return nullAreas;
         }
 
         /***************************************************/

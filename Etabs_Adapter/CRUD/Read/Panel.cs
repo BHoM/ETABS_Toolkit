@@ -25,12 +25,15 @@ using BH.Engine.Adapter;
 using BH.oM.Adapters.ETABS;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using BH.oM.Structure.Elements;
+using BH.oM.Structure.Fragments;
 using BH.oM.Structure.SurfaceProperties;
 using BH.Engine.Adapters.ETABS;
+using BH.Engine.Base;
 using BH.oM.Geometry;
 using BH.Engine.Geometry;
 using BH.oM.Adapters.ETABS.Elements;
@@ -66,10 +69,19 @@ namespace BH.Adapter.ETABS
             List<string> nameList=nameArr.Where(panelName => {
                 m_model.AreaObj.GetOpening(panelName, ref isOpening);
                 return !isOpening;}).ToList();
-            //Update number of Panels removing Opening Objects from it
+            //Remove the loaded null areas, which are pulled as ContourLoads
+            HashSet<string> loadedNullAreas = LoadedNullAreaNames();
+            nameList = nameList
+                .Where(panelName => !loadedNullAreas.Contains(panelName))
+                .ToList();
+
+            //Update number of Panels after removing the Opening Objects and loaded null areas
             nameCount = nameList.Count;
 
             ids = FilterIds(ids, nameList);
+
+            //Properties with modifiers assigned to the area objects, keyed by property name and combined modifiers
+            Dictionary<string, ISurfaceProperty> modifiedProperties = new Dictionary<string, ISurfaceProperty>();
 
             foreach (string id in ids)
             {
@@ -83,7 +95,7 @@ namespace BH.Adapter.ETABS
                 ISurfaceProperty panelProperty = null;
                 if (propertyName != "None")
                 {
-                    panelProperty = bhomProperties[propertyName];
+                    panelProperty = PropertyWithObjectModifiers(id, propertyName, bhomProperties[propertyName], bhomProperties, modifiedProperties);
                 }
 
                 string bhomName = GetBhomNameFromEtabsId(id);
@@ -162,6 +174,70 @@ namespace BH.Adapter.ETABS
             Polyline pl = new Polyline() { ControlPoints = pts };
 
             return pl;
+        }
+
+        /***************************************************/
+
+        //Stiffness modifiers can be assigned to the area object as well as to its property, and ETABS multiplies the two.
+        //A BHoM Panel has no modifiers of its own, so a copy of the property is returned carrying the combined modifiers.
+        //Area objects with the same property and the same combined modifiers share one copy.
+        private ISurfaceProperty PropertyWithObjectModifiers(string id, string propertyName, ISurfaceProperty property, Dictionary<string, ISurfaceProperty> bhomProperties, Dictionary<string, ISurfaceProperty> modifiedProperties)
+        {
+            double[] objectModifiers = null;
+
+            if (property == null || m_model.AreaObj.GetModifiers(id, ref objectModifiers) != 0)
+                return property;
+
+            if (objectModifiers == null || objectModifiers.Length != 10 || objectModifiers.All(x => x == 1))
+                return property;
+
+            SurfacePropertyModifier propertyModifier = property.FindFragment<SurfacePropertyModifier>() ?? new SurfacePropertyModifier();
+
+            //ETABS order: f11, f22, f12, m11, m22, m12, v13, v23, mass, weight
+            double[] modifiers = new double[]
+            {
+                propertyModifier.FXX * objectModifiers[0],
+                propertyModifier.FYY * objectModifiers[1],
+                propertyModifier.FXY * objectModifiers[2],
+                propertyModifier.MXX * objectModifiers[3],
+                propertyModifier.MYY * objectModifiers[4],
+                propertyModifier.MXY * objectModifiers[5],
+                propertyModifier.VXZ * objectModifiers[6],
+                propertyModifier.VYZ * objectModifiers[7],
+                propertyModifier.Mass * objectModifiers[8],
+                propertyModifier.Weight * objectModifiers[9]
+            };
+
+            IEnumerable<string> roundedModifiers = modifiers
+                .Select(x => Math.Round(x, 6).ToString(CultureInfo.InvariantCulture));
+            string key = propertyName + "|" + string.Join("|", roundedModifiers);
+
+            ISurfaceProperty modifiedProperty;
+            if (modifiedProperties.TryGetValue(key, out modifiedProperty))
+                return modifiedProperty;
+
+            modifiedProperty = property.ApplyModifiers(fxx: modifiers[0], fyy: modifiers[1], fxy: modifiers[2],
+                                                       mxx: modifiers[3], myy: modifiers[4], mxy: modifiers[5],
+                                                       vxz: modifiers[6], vyz: modifiers[7],
+                                                       mass: modifiers[8], weight: modifiers[9]);
+
+            //Unique name, as the property is identified by name in ETABS and in other adapters such as Robot
+            int n = 1;
+            while (bhomProperties.ContainsKey($"{propertyName}_Mod{n}") || modifiedProperties.Values.Any(x => x.Name == $"{propertyName}_Mod{n}"))
+                n++;
+
+            modifiedProperty.Name = $"{propertyName}_Mod{n}";
+            modifiedProperty.BHoM_Guid = Guid.NewGuid();
+            modifiedProperty.Fragments.Remove(typeof(ETABSId));
+
+            modifiedProperties[key] = modifiedProperty;
+
+            Engine.Base.Compute.RecordNote($"Stiffness modifiers are assigned to area objects with the property {propertyName}. \n" +
+                $"These panels have been given the property {modifiedProperty.Name}, a copy of {propertyName} with the property and object modifiers multiplied: \n" +
+                $"f11 = {modifiers[0]}, f22 = {modifiers[1]}, f12 = {modifiers[2]}, m11 = {modifiers[3]}, m22 = {modifiers[4]}, m12 = {modifiers[5]}, " +
+                $"v13 = {modifiers[6]}, v23 = {modifiers[7]}, mass = {modifiers[8]}, weight = {modifiers[9]}.");
+
+            return modifiedProperty;
         }
 
         /***************************************************/
